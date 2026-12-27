@@ -229,9 +229,14 @@ class MistralLarge5DecoderLayer(nn.Module):
     def _forward(
         self, streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads=None
     ):
-        streams, next_topk, ffn_in, shortcut_in, routes = self._prepare_ffn(
+        prepared = self._prepare_ffn(
             streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads
         )
+        if len(prepared) == 2:
+            # ANE shortcut path: forward_layer already completed attention,
+            # MoE and the residual write for this layer.
+            return prepared
+        streams, next_topk, ffn_in, shortcut_in, routes = prepared
         if self.mlp is not None:
             if isinstance(self.mlp, MistralLatentMoE):
                 assert shortcut_in is not None
@@ -387,9 +392,11 @@ class MistralLarge5Model(nn.Module):
                 if not layer.spec.is_moe:
                     chunks[i], topk[i] = layer(chunk, mask, cache, topk[i])
                     continue
-                chunks[i], topk[i], ffn_in, shortcut, _ = layer._prepare_ffn(
-                    chunk, mask, cache, topk[i], None
-                )
+                prepared = layer._prepare_ffn(chunk, mask, cache, topk[i], None)
+                if len(prepared) == 2:
+                    chunks[i], topk[i] = prepared
+                    continue
+                chunks[i], topk[i], ffn_in, shortcut, _ = prepared
                 shared.append(ffn_in)
                 routes.append(layer.mlp._routed_inputs(shortcut))
             if routes:
