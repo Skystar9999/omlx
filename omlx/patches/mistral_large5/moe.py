@@ -12,6 +12,7 @@ from mlx_lm.models.switch_layers import (
 )
 
 from ...custom_kernels.quant_matmul import fast as quant_fast
+from .. import qwen35_verify_qmm
 from ..inkling2.kernels import route_topk
 from ..m5_gather_qmm import sorted_gather_qmm_rows
 from ..moe_routes import sort_routes
@@ -80,6 +81,16 @@ class ClampedReLU2FeedForward(nn.Module):
         self.w2 = nn.Linear(intermediate_size, hidden_size, bias=False)
 
     def __call__(self, x: mx.array) -> mx.array:
+        ane_ffn = self.__dict__.get("_omlx_ane_ffn_state")
+        if (
+            ane_ffn is not None
+            and not self.training
+            and x.ndim == 3
+            and x.shape[0] == 1
+            and ane_ffn.accepts(int(x.shape[1]))
+            and not qwen35_verify_qmm.is_row_exact_armed()
+        ):
+            return ane_ffn.forward(x, self.clamp_scale)
         h = clamped_relu2(project(self.w1, x), self.clamp_scale)
         return project(self.w2, h)
 
@@ -304,6 +315,11 @@ class MistralLatentMoE(nn.Module):
             self.norm_topk_prob,
         )
         return inds, weights
+
+    def _forward_routed(self, shortcut_input: mx.array, routes=None) -> mx.array:
+        inputs = self._routed_inputs(shortcut_input, routes)
+        routed_out = self.switch_mlp(*inputs, weighted_sum=True)
+        return project(self.routed_expert_up_proj, self.routed_expert_norm(routed_out))
 
     def _routed_inputs(self, shortcut_input, routes=None):
         if routes is None:

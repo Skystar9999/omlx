@@ -340,16 +340,15 @@ class MistralSparseMQAAttention(nn.Module):
             outs.append(out_c)
         return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
 
-    def __call__(
+    def _forward_from_qkv(
         self,
+        qkv: mx.array,
         x: mx.array,
         mask: Any | None = None,
         cache: Any | None = None,
         shared_topk_idx: mx.array | None = None,
     ) -> tuple[mx.array, mx.array | None]:
-        batch, q_len, _ = x.shape
-
-        qkv = project(self.qkv_proj, x)
+        batch, q_len, _ = qkv.shape
         queries, keys, values = mx.split(
             qkv, [self.q_size, self.q_size + self.k_size], axis=-1
         )
@@ -410,3 +409,15 @@ class MistralSparseMQAAttention(nn.Module):
             batch, q_len, self.num_heads * self.v_head_dim
         )
         return project(self.o_proj, output), topk_idx
+
+    def __call__(
+        self,
+        x: mx.array,
+        mask: Any | None = None,
+        cache: Any | None = None,
+        shared_topk_idx: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array | None]:
+        qkv = project(self.qkv_proj, x)
+        return self._forward_from_qkv(
+            qkv, x, mask=mask, cache=cache, shared_topk_idx=shared_topk_idx
+        )

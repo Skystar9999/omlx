@@ -1,0 +1,168 @@
+### omlx/admin/routes.py @ linia 95 (5 linii)
+<<<<<<< v0.8.10.dev1
+    InitialSettingsResult,
+=======
+    MOE_OFFLOAD_MTP_MODEL_TYPES,
+>>>>>>> pr/6794
+
+### omlx/patches/mistral_large5/gdp.py @ linia 12 (7 linii)
+<<<<<<< v0.8.10.dev1
+from .config import MAX_VERIFY_ROWS, TextConfig
+from .kernels import decode_exact_linear, project, rms_norm_gated_64
+=======
+from .config import TextConfig
+from .kernels import rms_norm_gated_64
+>>>>>>> pr/6794
+
+### omlx/patches/mistral_large5/gdp.py @ linia 700 (20 linii)
+<<<<<<< v0.8.10.dev1
+        qkv_gate = project(self.wqkv_gate, x)
+        mixed_qkv = qkv_gate[..., : self.conv_dim]
+        gate = qkv_gate[..., self.conv_dim :]
+
+        decay_beta = decode_exact_linear(self.w_decay_beta, x)
+=======
+    def _forward_from_projections(
+        self,
+        qkv_gate: mx.array,
+        decay_beta: mx.array,
+        mask: mx.array | None = None,
+        cache: Any | None = None,
+        gdn_sink: list[Any] | None = None,
+    ) -> mx.array:
+        batch, seq_len, _ = qkv_gate.shape
+        mixed_qkv = qkv_gate[..., : self.conv_dim]
+        gate = qkv_gate[..., self.conv_dim :]
+
+>>>>>>> pr/6794
+
+### omlx/patches/mistral_large5/language.py @ linia 167 (38 linii)
+<<<<<<< v0.8.10.dev1
+            switch = self.mlp.switch_mlp
+            if (
+                expert_reads is not None
+                and switch.offloaded
+                and switch.can_overlap(streams.shape, self.mlp.top_k)
+            ):
+                routes = switch.prepare_routes(
+                    *self.mlp._route(shortcut_in), expert_reads
+                )
+            elif expert_reads is not None:
+                expert_reads.settle()
+=======
+            ane_shortcut = self.__dict__.get("_omlx_ane_shortcut_state")
+            mask_ok = mask is None if self.is_linear_attention else (
+                mask is None or mask == "causal"
+            )
+            if (
+                ane_shortcut is not None
+                and not self.training
+                and mask_ok
+                and streams.ndim == 4
+                and streams.shape[0] == 1
+                and ane_shortcut.accepts(int(streams.shape[1]))
+                and not self.mlp.switch_mlp.offloaded
+                and not qwen35_verify_qmm.is_row_exact_armed()
+... (+12 linii în hunk)
+
+### omlx/patches/mistral_large5/language.py @ linia 313 (48 linii)
+<<<<<<< v0.8.10.dev1
+        prefill = h.shape[1] > _HAND_OFF_MIN_TOKENS and cache is not None
+=======
+        streams = mx.broadcast_to(
+            mx.expand_dims(h, axis=-2),
+            (h.shape[0], h.shape[1], self.num_residual_streams, h.shape[2]),
+        )
+
+        causal_cfg = self.__dict__.get("_omlx_ane_causal_pipeline_config")
+        ane_seq = int(self.__dict__.get("_omlx_ane_prefill_sequence_length", 0) or 0)
+        ane_active = bool(
+            (causal_cfg is not None and causal_cfg.active)
+            or (
+                ane_seq > 0
+                and (
+                    self.__dict__.get("_omlx_ane_mlp_prefill_count", 0)
+                    or self.__dict__.get("_omlx_ane_gdn_prefill_count", 0)
+                )
+            )
+        )
+        if (
+            ane_active
+            and not self.training
+            and gdn_sink is None
+            and streams.shape[0] == 1
+            and not isinstance(fa_mask, mx.array)
+... (+22 linii în hunk)
+
+### omlx/patches/mistral_large5/moe.py @ linia 84 (16 linii)
+<<<<<<< v0.8.10.dev1
+        h = clamped_relu2(project(self.w1, x), self.clamp_scale)
+        return project(self.w2, h)
+=======
+        ane_ffn = self.__dict__.get("_omlx_ane_ffn_state")
+        if (
+            ane_ffn is not None
+            and not self.training
+            and x.ndim == 3
+            and x.shape[0] == 1
+            and ane_ffn.accepts(int(x.shape[1]))
+            and not qwen35_verify_qmm.is_row_exact_armed()
+        ):
+            return ane_ffn.forward(x, self.clamp_scale)
+        return self.w2(clamped_relu2(self.w1(x), self.clamp_scale))
+>>>>>>> pr/6794
+
+### omlx/patches/mistral_large5/moe.py @ linia 323 (25 linii)
+<<<<<<< v0.8.10.dev1
+    def _routed_inputs(self, shortcut_input, routes=None):
+        if routes is None:
+            routes = self._route(shortcut_input)
+        return project(self.routed_expert_down_proj, shortcut_input), *routes
+
+    def _combine(self, ffn_input, routed_out, shared_out=None):
+        routed_out = project(
+            self.routed_expert_up_proj, self.routed_expert_norm(routed_out)
+        )
+        if shared_out is None:
+            shared_out = self.shared_experts(ffn_input)
+=======
+    def _forward_routed(self, shortcut_input: mx.array) -> mx.array:
+        inds, weights = self._route(shortcut_input)
+        routed_in = self.routed_expert_down_proj(shortcut_input)
+        routed_out = self.switch_mlp(
+            routed_in, inds, scores=weights, weighted_sum=True
+        )
+        return self.routed_expert_up_proj(self.routed_expert_norm(routed_out))
+
+    def __call__(self, ffn_input: mx.array, shortcut_input: mx.array) -> mx.array:
+        routed_out = self._forward_routed(shortcut_input)
+        shared_out = self.shared_experts(ffn_input)
+>>>>>>> pr/6794
+
+### omlx/patches/mistral_large5/sparse_mqa.py @ linia 351 (7 linii)
+<<<<<<< v0.8.10.dev1
+        batch, q_len, _ = x.shape
+
+        qkv = project(self.qkv_proj, x)
+=======
+        batch, q_len, _ = qkv.shape
+>>>>>>> pr/6794
+
+### omlx/patches/mistral_large5/sparse_mqa.py @ linia 417 (17 linii)
+<<<<<<< v0.8.10.dev1
+        return project(self.o_proj, output), topk_idx
+=======
+        return self.o_proj(output), topk_idx
+
+    def __call__(
+        self,
+        x: mx.array,
+        mask: Any | None = None,
+        cache: Any | None = None,
+        shared_topk_idx: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array | None]:
+        qkv = self.qkv_proj(x)
+        return self._forward_from_qkv(
+            qkv, x, mask=mask, cache=cache, shared_topk_idx=shared_topk_idx
+        )
+>>>>>>> pr/6794
