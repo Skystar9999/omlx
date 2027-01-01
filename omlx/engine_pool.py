@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from .model_settings import ModelSettingsManager
 
 import mlx.core as mx
+from mlx_lm.utils import maybe_set_recommended_wired_limit
 
 from . import gguf
 from .engine import BaseEngine, BatchedEngine
@@ -89,10 +90,12 @@ from .model_settings import (
     InitialSettingsResult,
     ModelSettings,
     a8_prefill_on,
-    ced_prefill_on,
-    dflash_draft_quant_on,
     ane_prefill_backend,
     ane_prefill_fraction,
+    ane_prefill_gdn_fraction,
+    ane_prefill_shared_fraction,
+    ced_prefill_on,
+    dflash_draft_quant_on,
     is_qwen4_exp_model_type,
     lora_adapter_conflict,
     specprefill_draft,
@@ -757,7 +760,10 @@ class EnginePool:
                     runtime_settings.qwen35_ane_prefill_fraction,
                     entry.config_model_type,
                 ),
-                shared_fraction=runtime_settings.qwen35_ane_prefill_shared_fraction,
+                shared_fraction=ane_prefill_shared_fraction(
+                    runtime_settings.qwen35_ane_prefill_shared_fraction,
+                    entry.config_model_type,
+                ),
                 width=runtime_settings.qwen35_ane_prefill_sequence_length,
             )
         if getattr(runtime_settings, "moe_expert_offload_enabled", False):
@@ -1493,10 +1499,13 @@ class EnginePool:
                     model_type,
                 ),
             )
-            if backend == "k2":
+            if backend in ("k2", "mistral5"):
                 add(
                     "qwen35_ane_prefill_shared_fraction",
-                    data.get("qwen35_ane_prefill_shared_fraction", 1.0),
+                    ane_prefill_shared_fraction(
+                        data.get("qwen35_ane_prefill_shared_fraction"),
+                        model_type,
+                    ),
                 )
         if ane_active and backend != "k2":
             add(
@@ -1525,7 +1534,10 @@ class EnginePool:
             if data.get("qwen35_ane_prefill_gdn", True):
                 add(
                     "qwen35_ane_prefill_gdn_fraction",
-                    data.get("qwen35_ane_prefill_gdn_fraction", 0.50),
+                    ane_prefill_gdn_fraction(
+                        data.get("qwen35_ane_prefill_gdn_fraction"),
+                        model_type,
+                    ),
                 )
                 add(
                     "qwen35_ane_prefill_gdn_max_layers",
@@ -4859,6 +4871,8 @@ class EnginePool:
             early_helper = hasattr(
                 type(engine), "prefill_helper"
             ) and self._start_prefill_helper_early(entry, model_settings)
+            if effective_type in ("batched", "vlm"):
+                maybe_set_recommended_wired_limit()
             try:
                 await self._start_engine(engine)
                 if isinstance(engine, SplashEngine):

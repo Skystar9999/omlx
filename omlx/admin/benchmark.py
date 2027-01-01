@@ -32,17 +32,11 @@ from ..model_settings import (
     oq_a8_model_supported,
 )
 from ..prefill_helper.manager import PrefillHelperManager
+from ..utils.metal_sync import get_peak_memory, reset_peak_memory
 from ..utils.model_loading import dflash_draft_for
 from ..utils.proc_memory import get_lifetime_max_phys_footprint
 from ..utils.system_sampler import SystemSampler
 from .external_api import ExternalAPIClient, ExternalEndpointConfig
-
-try:
-    import mlx.core as mx
-
-    HAS_MLX = True
-except ImportError:
-    HAS_MLX = False
 
 logger = logging.getLogger(__name__)
 
@@ -1043,7 +1037,7 @@ async def _run_single_test(
 
     # Reset peak memory tracking
     try:
-        mx.reset_peak_memory()
+        reset_peak_memory()
     except Exception:
         pass
 
@@ -1111,7 +1105,7 @@ async def _run_single_test(
 
     # Get peak memory
     try:
-        peak_memory = mx.get_peak_memory()
+        peak_memory = get_peak_memory()
     except Exception:
         peak_memory = 0
 
@@ -1450,22 +1444,13 @@ async def _run_batch_test(
 
     # Submit all requests concurrently. Nothing else generates during the
     # gather, so the process-global peak counter belongs to this batch.
-    if HAS_MLX:
-        try:
-            mx.reset_peak_memory()
-        except Exception:
-            pass
+    reset_peak_memory()
     wall_start = time.perf_counter()
     results = await asyncio.gather(
         *[_single_request(prompts[i]) for i in range(batch_size)]
     )
     wall_end = time.perf_counter()
-    peak_memory = 0
-    if HAS_MLX:
-        try:
-            peak_memory = mx.get_peak_memory()
-        except Exception:
-            peak_memory = 0
+    peak_memory = get_peak_memory()
 
     # Aggregate metrics
     total_gen_tokens = sum(r["completion_tokens"] for r in results)
@@ -2155,6 +2140,9 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
     current_test = 0
     overall_start = time.perf_counter()
     chat: _ChatBenchmark | None = None
+    engine: Any = None
+    tokenizer: Any = None
+    batch_core: Any = None
 
     # Throughput measurements must not be skewed by the memory-guard
     # throttle shrinking chunks; pin speed priority for the run.
@@ -2410,6 +2398,10 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
             compiled_gdn = getattr(
                 loaded_model, "_omlx_ane_gdn_prefill_count", None
             )
+            # Release the strong reference to the model immediately so Phase 5
+            # unload's settle barrier can reclaim Metal weights instead of
+            # keeping the entire model pinned until run_benchmark returns.
+            del loaded_model
             ane_active = bool(compiled_mlp or compiled_gdn)
             ane_trace_config = {
                 "sequence_length": int(
@@ -2632,6 +2624,11 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
                 "total": total_tests,
             },
         )
+        # Drop local engine/core references before unloading so the pool's
+        # settle barrier sees zero remaining Python references to the weights.
+        engine = None
+        tokenizer = None
+        batch_core = None
         try:
             await engine_pool._unload_engine(request.model_id)
             logger.info(f"Benchmark: unloaded {request.model_id} after benchmark")
@@ -2744,6 +2741,9 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
             },
         )
         # Try to unload the model on cancellation
+        engine = None
+        tokenizer = None
+        batch_core = None
         try:
             await engine_pool._unload_engine(request.model_id)
         except Exception:
@@ -2761,6 +2761,9 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
             },
         )
         # Try to unload the model on error
+        engine = None
+        tokenizer = None
+        batch_core = None
         try:
             await engine_pool._unload_engine(request.model_id)
         except Exception:
